@@ -40227,6 +40227,7 @@ describe('createServeApp', () => {
         sessionUpdate: 'user_message_chunk',
         content: { type: 'text', text: 'hello transcript' },
       });
+      expect(bridge.flushSessionTranscriptCalls).toEqual([]);
       expect(bridge.sessionTranscriptCalls).toEqual([]);
       expect(bridge.loadCalls).toHaveLength(0);
       expect(bridge.resumeCalls).toHaveLength(0);
@@ -40502,9 +40503,9 @@ describe('createServeApp', () => {
       expect(bridge.loadCalls).toHaveLength(0);
     });
 
-    it('flushes the first live backward workspace transcript page', async () => {
+    it('flushes only the first backward page of a live workspace transcript', async () => {
       const sid = '55555555-bbbb-cccc-dddd-aaaaaaaaaaab';
-      await writeTranscriptSession(sid);
+      await writeThreeMessageTranscript(sid);
       const bridge = fakeBridge({
         summaryImpl: (sessionId) => ({
           sessionId,
@@ -40532,16 +40533,34 @@ describe('createServeApp', () => {
         workspaceRegistry: registry,
       });
 
-      const res = await request(app)
-        .get(
-          `/workspaces/primary-id/session/${sid}/transcript?direction=backward`,
-        )
+      const transcriptPath = `/workspaces/primary-id/session/${sid}/transcript`;
+      const forward = await request(app)
+        .get(transcriptPath)
+        .query({ limit: 1 })
         .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(forward.status).toBe(200);
+      expect(forward.body.events[0].data.content.text).toBe('hello transcript');
+      expect(forward.body.nextCursor).toEqual(expect.any(String));
+      expect(bridge.flushSessionTranscriptCalls).toEqual([]);
 
-      expect(res.status).toBe(200);
+      const continuation = await request(app)
+        .get(transcriptPath)
+        .query({ limit: 1, cursor: forward.body.nextCursor })
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(continuation.status).toBe(200);
+      expect(continuation.body.events[0].data.content.text).toBe(
+        'second message',
+      );
+      expect(bridge.flushSessionTranscriptCalls).toEqual([]);
+
+      const backward = await request(app)
+        .get(transcriptPath)
+        .query({ limit: 1, direction: 'backward' })
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(backward.status).toBe(200);
+      expect(backward.body.events[0].data.content.text).toBe('third message');
       expect(bridge.flushSessionTranscriptCalls).toEqual([sid]);
       expect(bridge.sessionTranscriptCalls).toEqual([]);
-      expect(JSON.stringify(res.body)).toContain('hello transcript');
     });
 
     it('returns sparse turn-index pages through the owning runtime', async () => {
@@ -40642,9 +40661,7 @@ describe('createServeApp', () => {
       }
     });
 
-    it('round-trips a singular-route cursor, propagates hasOlder, and crosses the turn-index snapshot key', async () => {
-      const sid = '55555555-bbbb-cccc-dddd-fffffffffff3';
-      const bridge = fakeBridge();
+    async function writeThreeMessageTranscript(sid: string) {
       await writeTranscriptSession(sid);
       const chatsFile = path.join(
         new Storage(wsDir).getProjectDir(),
@@ -40668,6 +40685,12 @@ describe('createServeApp', () => {
       };
       await appendUser(2, `${sid}-user-1`, 'second message');
       await appendUser(3, `${sid}-user-2`, 'third message');
+    }
+
+    it('round-trips a singular-route cursor, propagates hasOlder, and crosses the turn-index snapshot key', async () => {
+      const sid = '55555555-bbbb-cccc-dddd-fffffffffff3';
+      const bridge = fakeBridge();
+      await writeThreeMessageTranscript(sid);
       const app = createServeApp({ ...baseOpts, workspace: wsDir }, undefined, {
         bridge,
         boundWorkspace: wsDir,
